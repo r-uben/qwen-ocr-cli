@@ -62,7 +62,7 @@ def test_multipage_pdf_aggregates_to_one_md(tmp_path):
     assert not (out / "doc_p0002").exists()
 
 
-def test_image_dir_is_one_document(tmp_path):
+def test_image_dir_writes_canonical_per_image_layout(tmp_path):
     src = tmp_path / "imgs"
     src.mkdir()
     for n in (1, 2, 3):
@@ -74,16 +74,28 @@ def test_image_dir_is_one_document(tmp_path):
 
     assert backend.calls == 3
     assert outcome.exit_code == 0
-    md = out / "imgs" / "imgs.md"
+    for n in (1, 2, 3):
+        md = out / f"page_{n:04d}_png" / f"page_{n:04d}.md"
+        assert md.exists()
+        assert "## Page 1" in md.read_text()
+
+
+def test_single_image_file_supported(tmp_path):
+    img = tmp_path / "page_0002.png"
+    Image.new("RGB", (50, 50), "white").save(img)
+    out = tmp_path / "out"
+
+    backend = FakeBackend("single page ok")
+    outcome = process(img, backend, InferenceParams(), dpi=200, output_dir=out)
+
+    assert backend.calls == 1
+    assert outcome.exit_code == 0
+    md = out / "page_0002_png" / "page_0002.md"
     assert md.exists()
-    body = md.read_text()
-    assert body.count("## Page ") == 3
+    assert "single page ok" in md.read_text()
 
 
-def test_mixed_dir_pdf_and_stray_image_processes_pdf(tmp_path):
-    # A dir holding a PDF + a loose top-level image is a BATCH tree: the PDF must
-    # be OCR'd, not silently folded into one bogus image-dir document (regression
-    # guard for the MEDIUM mixed-dir data-loss bug).
+def test_mixed_dir_pdf_and_image_processes_both(tmp_path):
     src = tmp_path / "mixed"
     src.mkdir()
     _make_pdf(src / "real.pdf", pages=1)
@@ -94,29 +106,13 @@ def test_mixed_dir_pdf_and_stray_image_processes_pdf(tmp_path):
     outcome = process(src, backend, InferenceParams(), dpi=120, output_dir=out)
 
     assert outcome.exit_code == 0
-    # The PDF was processed to its own <stem>/<stem>.md ...
     assert (out / "real" / "real.md").exists()
-    # ... and the dir was NOT treated as a single image-dir document.
-    assert not (out / "mixed" / "mixed.md").exists()
+    assert (out / "cover_png" / "cover.md").exists()
     root = json.loads((out / "metadata.json").read_text())
-    assert "real.pdf" in root["files"]
-
-
-def test_pure_image_dir_still_one_document(tmp_path):
-    # A directory of ONLY page images is still one image-dir document (socr path).
-    src = tmp_path / "scan"
-    src.mkdir()
-    for n in (1, 2):
-        Image.new("RGB", (50, 50), "white").save(src / f"page_{n:04d}.png")
-    out = tmp_path / "out"
-
-    outcome = process(src, FakeBackend("# ok"), InferenceParams(), dpi=120, output_dir=out)
-    assert outcome.exit_code == 0
-    assert (out / "scan" / "scan.md").exists()
+    assert set(root["files"]) == {"real.pdf", "cover.png"}
 
 
 def test_page_image_dir_ignores_os_junk(tmp_path):
-    # A .DS_Store next to page images must not demote the dir out of image-doc mode.
     src = tmp_path / "scan"
     src.mkdir()
     for n in (1, 2):
@@ -126,7 +122,8 @@ def test_page_image_dir_ignores_os_junk(tmp_path):
 
     outcome = process(src, FakeBackend("# ok"), InferenceParams(), dpi=120, output_dir=out)
     assert outcome.exit_code == 0
-    assert (out / "scan" / "scan.md").exists()
+    assert (out / "page_0001_png" / "page_0001.md").exists()
+    assert (out / "page_0002_png" / "page_0002.md").exists()
 
 
 def test_default_output_root_not_self_ingested_on_rerun(tmp_path):
@@ -297,8 +294,7 @@ def test_unreadable_input_recorded_failed_batch_continues(tmp_path):
 
 def test_image_dir_default_output_idempotent_on_rerun(tmp_path):
     # The default <input>/ocr/ root lands INSIDE the scanned image dir; a re-run
-    # must still classify it as one image-dir document (not demote it to a batch
-    # tree that finds no .pdf and raises "no documents found").
+    # must skip completed PNGs without self-ingesting ocr/.
     src = tmp_path / "scan"
     src.mkdir()
     for n in (1, 2):
@@ -306,15 +302,14 @@ def test_image_dir_default_output_idempotent_on_rerun(tmp_path):
 
     b1 = FakeBackend("ok")
     out1 = process(src, b1, InferenceParams(), dpi=120)  # default -> scan/ocr/
-    assert out1.completed == 1
-    assert (src / "ocr" / "scan" / "scan.md").exists()
+    assert out1.completed == 2
+    assert (src / "ocr" / "page_0001_png" / "page_0001.md").exists()
+    assert (src / "ocr" / "page_0002_png" / "page_0002.md").exists()
 
-    # Second run: the freshly-created ocr/ subdir must NOT demote the scan to a
-    # batch tree; the same image-dir document is rediscovered and skipped.
     b2 = FakeBackend("ok")
     out2 = process(src, b2, InferenceParams(), dpi=120)
     assert b2.calls == 0  # skipped (already completed), not re-OCR'd
-    assert out2.completed == 1  # not "no documents found"
+    assert out2.completed == 2
 
 
 def test_default_output_root_is_input_parent_ocr(tmp_path):
@@ -363,7 +358,7 @@ def test_skip_existing_unless_reprocess(tmp_path):
 
 
 def test_empty_response_is_failure_not_silent_success(tmp_path):
-    # QWEN-02: an empty model response is a FAILURE, not a 0-byte "ok".
+    # QWEN-02: an empty model response is a FAILURE, not a 0-byte "ok", and writes no placeholder.
     pdf = tmp_path / "doc.pdf"
     _make_pdf(pdf, pages=1)
     out = tmp_path / "out"
@@ -371,14 +366,18 @@ def test_empty_response_is_failure_not_silent_success(tmp_path):
     outcome = process(pdf, FakeBackend(""), InferenceParams(), dpi=120, output_dir=out)
     assert outcome.exit_code != 0
     assert outcome.failed == 1
+    assert not (out / "doc" / "doc.md").exists()
 
     doc_meta = json.loads((out / "doc" / "metadata.json").read_text())
     assert doc_meta["status"] == Status.FAILED.value
+    assert doc_meta["output_path"] == ""
+    assert doc_meta["pages"] == 0
     assert "empty OCR response" in doc_meta["error"]
+    assert "finish_reason=stop" in doc_meta["error"]
 
 
 def test_partial_failure_exits_nonzero(tmp_path):
-    # One page empty, one page ok → partial → nonzero exit (was: silent exit 0).
+    # One page empty, one page ok → partial → nonzero exit; no failure placeholder written.
     pdf = tmp_path / "doc.pdf"
     _make_pdf(pdf, pages=2)
     out = tmp_path / "out"
@@ -393,9 +392,12 @@ def test_partial_failure_exits_nonzero(tmp_path):
     assert outcome.exit_code != 0
     assert outcome.partial == 1
 
+    body = (out / "doc" / "doc.md").read_text()
+    assert "## Page 1" in body and "good page" in body
+    assert "OCR failed" not in body and "OCR Failed" not in body
     doc_meta = json.loads((out / "doc" / "metadata.json").read_text())
     assert doc_meta["status"] == Status.PARTIAL.value
-    assert doc_meta["pages"] == 2
+    assert doc_meta["pages"] == 1
 
 
 def test_backend_error_is_isolated_per_page(tmp_path):

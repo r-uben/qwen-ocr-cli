@@ -571,3 +571,42 @@ def test_redaction_escaped_quote_in_quoted_value():
     sq = r"{'token':'prefix\'suffix'}"
     assert "suffix" not in redact_credentials(dq)
     assert "suffix" not in redact_credentials(sq)
+
+
+def test_default_local_and_vllm_models():
+    assert config.OLLAMA_MODEL == "qwen3-vl:30b-a3b-instruct"
+    assert config.VLLM_MODEL == "Qwen/Qwen3-VL-30B-A3B-Instruct"
+
+
+def test_ollama_tagged_default_does_not_match_other_tags(monkeypatch):
+    def fake_get(url, timeout, **kw):
+        return httpx.Response(
+            200,
+            json={"models": [{"name": "qwen3-vl:30b"}, {"name": "qwen3-vl:8b"}]},
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    avail = OllamaBackend(model="qwen3-vl:30b-a3b-instruct").availability()
+    assert not avail.ok
+    assert "not pulled" in avail.reason
+
+
+def test_availability_redacts_url_credentials_and_vllm_api_key(monkeypatch):
+    def boom_get(url, timeout, **kw):
+        raise httpx.ConnectError(
+            "failed connecting to http://user:pw@host:8000/v1/models api_key=vllm-secret",
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr(httpx, "get", boom_get)
+    ollama_avail = OllamaBackend(base_url="http://user:pw@localhost:11434/v1").availability()
+    assert not ollama_avail.ok
+    assert "pw" not in ollama_avail.reason
+
+    vllm_avail = VLLMBackend(
+        base_url="http://user:pw@host:8000/v1", api_key="vllm-secret"
+    ).availability()
+    assert not vllm_avail.ok
+    assert "pw" not in vllm_avail.reason
+    assert "vllm-secret" not in vllm_avail.reason

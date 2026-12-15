@@ -12,15 +12,15 @@ byte-structure-identical to every sibling engine. Import the same names the gemi
 implementation imports (see `../gemini-ocr-cli/gemini_ocr/processor.py`).
 
 ```
-qwen-ocr process <path-or-dir> [-o <out>] --backend <b> --dpi <N> [-w N] [-q] [--verbose] [--reprocess]
+qwen-ocr process <path-or-dir> [-o <out>] --backend <b> --dpi <N> [-w N] [-q] [-v|--verbose] [--reprocess]
                  [--min-pixels N] [--max-pixels N] [--thinking|--no-thinking]
 qwen-ocr --version          # exit 0 when installed  → socr availability probe
 qwen-ocr backends           # human-readable: which backends are live
 ```
 
 - `process` is a **required subcommand** (Click group), matching `glm-ocr` / `deepseek-ocr`.
-- Input is a **PDF**, a **directory of page images** (treated as ONE document), or a **tree of
-  PDFs** (batch). `socr` renders pages to PNGs and passes the dir — both must work.
+- Input is a **PDF**, an **image**, a **directory of page images** (emitting `<stem>_png/<stem>.md`,
+  e.g. `page_0002_png/page_0002.md` for `socr` per-page PNG mode), or a **tree of PDFs/images** (batch).
 - Output root defaults to `<input-parent>/ocr/`; `-o` overrides verbatim but is **never
   required** (this used to diverge — qwen forced `-o`).
 - Per-document layout: ONE `<root>/<rel/dir>/<stem>/<stem>.md` aggregating all pages under
@@ -44,7 +44,7 @@ QWEN-02 empty-response cases). Run it on any change to output writing.
 ## Backends (`qwen_ocr/backends/`)
 
 One module per backend, all behind a common `Backend` protocol (`ocr_image(png) -> OcrImageResult`):
-- `ollama.py` — local `qwen3-vl` via Ollama HTTP. Free. Probe: model pulled + daemon up.
+- `ollama.py` — local `qwen3-vl:30b-a3b-instruct` (non-thinking instruct MoE) via Ollama HTTP. Free. Probe: model pulled + daemon up.
 - `vllm.py` — OpenAI-compatible vLLM server (HPC). Free. Probe: `VLLM_BASE_URL` reachable.
 - `api.py` — DashScope / OpenRouter. Paid. Probe: API key env set.
 - `select.py` — `resolve_backend(prefer)` does the smart auto-pick (see PLAN.md). Probing must

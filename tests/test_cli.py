@@ -212,3 +212,85 @@ def test_explicit_backend_unavailable_errors(monkeypatch, tmp_path):
     )
     assert res.exit_code != 0
     assert "server down" in res.output
+
+
+def test_verbose_short_flag_and_output_dir_alias(monkeypatch, tmp_path):
+    pdf = tmp_path / "doc.pdf"
+    _make_pdf(pdf, pages=1)
+    out = tmp_path / "out"
+
+    monkeypatch.setattr(cli, "make_backend", lambda name, model=None: FakeBackend())
+    res = CliRunner().invoke(
+        cli.main,
+        ["process", str(pdf), "--output-dir", str(out), "--backend", "ollama", "-v"],
+    )
+    assert res.exit_code == 0, res.output
+    assert (out / "doc" / "doc.md").exists()
+
+
+def test_image_dir_cli_writes_per_page_canonical_files(monkeypatch, tmp_path):
+    from PIL import Image
+
+    imgs = tmp_path / "images"
+    imgs.mkdir()
+    Image.new("RGB", (40, 40), "white").save(imgs / "page_0001.png")
+    Image.new("RGB", (40, 40), "white").save(imgs / "page_0002.png")
+    out = tmp_path / "out"
+
+    monkeypatch.setattr(cli, "make_backend", lambda name, model=None: FakeBackend())
+    res = CliRunner().invoke(
+        cli.main,
+        ["process", str(imgs), "-o", str(out), "--backend", "ollama", "--reprocess"],
+    )
+    assert res.exit_code == 0, res.output
+    assert (out / "page_0001_png" / "page_0001.md").exists()
+    assert (out / "page_0002_png" / "page_0002.md").exists()
+
+
+def test_stderr_last_line_has_actionable_error_and_redacts_secrets(monkeypatch, tmp_path):
+    import httpx
+
+    pdf = tmp_path / "doc.pdf"
+    _make_pdf(pdf, pages=1)
+    out = tmp_path / "out"
+    secret = "sk-super-secret-dashscope-key"
+    monkeypatch.setenv("DASHSCOPE_API_KEY", secret)
+
+    class Failing(FakeBackend):
+        def ocr_image(self, image_path, params):
+            req = httpx.Request("POST", "https://api.example/v1/chat/completions")
+            resp = httpx.Response(502, text=f"upstream bad gateway token={secret}", request=req)
+            raise httpx.HTTPStatusError(
+                f"HTTP 502 from https://api.example/v1/chat/completions: {resp.text}",
+                request=req,
+                response=resp,
+            )
+
+    monkeypatch.setattr(cli, "make_backend", lambda name, model=None: Failing())
+    res = CliRunner().invoke(
+        cli.main, ["process", str(pdf), "-o", str(out), "--backend", "ollama", "-q"]
+    )
+    assert res.exit_code != 0
+    assert res.stdout == ""
+    last_line = res.stderr.strip().splitlines()[-1]
+    assert "HTTP 502" in last_line
+    assert secret not in res.stderr
+    assert secret not in res.stdout
+
+
+def test_stderr_last_line_reports_finish_reason_on_truncation(monkeypatch, tmp_path):
+    pdf = tmp_path / "doc.pdf"
+    _make_pdf(pdf, pages=1)
+    out = tmp_path / "out"
+
+    class Truncated(FakeBackend):
+        def ocr_image(self, image_path, params):
+            return fake_ocr_result("partial", finish_reason="length")
+
+    monkeypatch.setattr(cli, "make_backend", lambda name, model=None: Truncated())
+    res = CliRunner().invoke(
+        cli.main, ["process", str(pdf), "-o", str(out), "--backend", "ollama", "-q"]
+    )
+    assert res.exit_code != 0
+    last_line = res.stderr.strip().splitlines()[-1]
+    assert "finish_reason=length" in last_line

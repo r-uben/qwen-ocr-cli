@@ -5,7 +5,7 @@ from __future__ import annotations
 import httpx
 
 from qwen_ocr import config
-from qwen_ocr.backends.base import Availability, Backend
+from qwen_ocr.backends.base import Availability, Backend, extract_url_auth, redact_credentials
 
 
 class OllamaBackend(Backend):
@@ -18,7 +18,7 @@ class OllamaBackend(Backend):
         self._resolved_model: str | None = None  # concrete installed tag, set by probe
 
     def _endpoint(self) -> tuple[str, str | None, str]:
-        # Send the concrete installed tag (e.g. "qwen3-vl:8b"), not the bare name:
+        # Send the concrete installed tag (e.g. "qwen3-vl:30b-a3b-instruct"), not a bare name:
         # Ollama 404s on an unresolvable model. Resolve lazily if not probed yet.
         if self._resolved_model is None:
             self.availability()
@@ -36,18 +36,24 @@ class OllamaBackend(Backend):
         root = self.base_url.rstrip("/")
         if root.endswith("/v1"):
             root = root[: -len("/v1")]
+        clean_root, basic_auth, secrets = extract_url_auth(root)
+        kwargs: dict = {"timeout": 3.0}
+        if basic_auth is not None:
+            kwargs["auth"] = basic_auth
         try:
-            resp = httpx.get(f"{root}/api/tags", timeout=3.0)
+            resp = httpx.get(f"{clean_root}/api/tags", **kwargs)
             resp.raise_for_status()
-        except Exception as exc:  # daemon down / unreachable
-            return Availability(False, f"Ollama not reachable at {root} ({exc})")
+            models = resp.json().get("models", [])
+        except Exception as exc:  # daemon down / unreachable / malformed response
+            detail = redact_credentials(str(exc), secrets)
+            return Availability(False, f"Ollama not reachable at {clean_root} ({detail})")
 
-        names = [m.get("name", "") for m in resp.json().get("models", [])]
-        # Prefer an exact match; else the first tagged variant (qwen3-vl → qwen3-vl:8b).
-        match = next(
-            (n for n in names if n == self.model),
-            next((n for n in names if n.split(":")[0] == self.model), None),
-        )
+        names = [m.get("name", "") for m in models]
+        # Require an exact match when a tag is specified (e.g. qwen3-vl:30b-a3b-instruct);
+        # only fall back to the first tagged variant when the model name has no tag.
+        match = next((n for n in names if n == self.model), None)
+        if match is None and ":" not in self.model:
+            match = next((n for n in names if n.split(":")[0] == self.model), None)
         if match:
             self._resolved_model = match
             return Availability(True)

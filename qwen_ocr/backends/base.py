@@ -13,6 +13,7 @@ from __future__ import annotations
 import abc
 import base64
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -106,6 +107,43 @@ def redact_credentials(text: str, secrets: tuple[str, ...] = ()) -> str:
     return text
 
 
+def known_env_secrets() -> tuple[str, ...]:
+    """Collect configured API keys and URL passwords from the environment for redaction."""
+    secrets: list[str] = []
+    for var in ("DASHSCOPE_API_KEY", "OPENROUTER_API_KEY", "VLLM_API_KEY"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            secrets.append(val)
+    for var in ("VLLM_BASE_URL", "QWEN_OCR_OLLAMA_URL", "OLLAMA_HOST"):
+        raw = os.environ.get(var, "").strip()
+        if not raw:
+            continue
+        try:
+            parsed = httpx.URL(raw)
+        except Exception:
+            continue
+        if parsed.userinfo:
+            raw_ui = parsed.userinfo.decode()
+            _, _, pw = raw_ui.partition(":")
+            for item in (raw_ui, pw, unquote(pw)):
+                if item:
+                    secrets.append(item)
+    return tuple(secrets)
+
+
+def extract_url_auth(url: str) -> tuple[str, httpx.BasicAuth | None, tuple[str, ...]]:
+    """Strip userinfo from ``url`` into BasicAuth + secret strings for redaction."""
+    parsed = httpx.URL(url)
+    if not parsed.userinfo:
+        return str(parsed), None, ()
+    raw_ui = parsed.userinfo.decode()
+    user, _, password = raw_ui.partition(":")
+    auth = httpx.BasicAuth(unquote(user), unquote(password))
+    secrets = tuple(s for s in (raw_ui, password, unquote(password)) if s)
+    clean_url = str(parsed.copy_with(userinfo=None))
+    return clean_url, auth, secrets
+
+
 class BackendServerError(httpx.HTTPStatusError):
     """HTTP error from the backend; the message carries the redacted response body."""
 
@@ -176,21 +214,20 @@ class Backend(abc.ABC):
         payload.update(self._thinking_payload(params.enable_thinking))
 
         # httpx logs the request URL; keep userinfo out of it and send it as Basic auth.
-        parsed = httpx.URL(base_url.rstrip("/") + "/chat/completions")
-        extra: dict = {}
-        secrets = [api_key or ""]
-        if parsed.userinfo:
-            user, _, password = parsed.userinfo.decode().partition(":")
-            extra["auth"] = httpx.BasicAuth(unquote(user), unquote(password))
-            secrets += [parsed.userinfo.decode(), password, unquote(password)]
-            parsed = parsed.copy_with(userinfo=None)
+        clean_url, basic_auth, url_secrets = extract_url_auth(
+            base_url.rstrip("/") + "/chat/completions"
+        )
+        extra: dict[str, Any] = {}
+        if basic_auth is not None:
+            extra["auth"] = basic_auth
+        secrets = (api_key or "",) + url_secrets
         resp = _post_with_5xx_retry(
-            str(parsed),
+            clean_url,
             payload,
             headers,
             params.timeout,
             retry=self.retry_on_5xx,
-            secrets=tuple(secrets),
+            secrets=secrets,
             **extra,
         )
         data = resp.json()
@@ -233,7 +270,7 @@ def _post_with_5xx_retry(
                 resp = httpx.post(url, json=payload, headers=headers, timeout=remaining, **extra)
     if not resp.is_success:  # like raise_for_status: 3xx/4xx/5xx all raise
         # Redact the whole body first, then truncate, so a token cut at the boundary can't leak.
-        body = redact_credentials(resp.text, secrets)[:ERROR_BODY_CHARS]
+        body = " ".join(redact_credentials(resp.text, secrets)[:ERROR_BODY_CHARS].split())
         raise BackendServerError(
             f"HTTP {resp.status_code} from {redact_credentials(url, secrets)}: {body}",
             request=resp.request,

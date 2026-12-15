@@ -35,7 +35,7 @@ class FakeBackend(Backend):
 
     name = "ollama"
 
-    def __init__(self, text="OCR page text", model="qwen3-vl:8b"):
+    def __init__(self, text="OCR page text", model="qwen3-vl:30b-a3b-instruct"):
         self.text = text
         self._model = model
         self.calls = 0
@@ -95,7 +95,7 @@ def test_multipage_pdf_conforms_no_data_loss(tmp_path):
 
 
 def test_empty_response_fails_and_exits_nonzero(tmp_path):
-    """QWEN-02 fixed: an empty model response -> status=failed, nonzero exit."""
+    """QWEN-02 fixed: an empty model response -> status=failed, nonzero exit, no placeholder."""
     pdf = tmp_path / "blank.pdf"
     _make_pdf(pdf, pages=1)
     out = tmp_path / "out"
@@ -108,20 +108,23 @@ def test_empty_response_fails_and_exits_nonzero(tmp_path):
         [ExpectedDoc(rel_key="blank.pdf", status="failed")],
         require_failures_nonzero_exit=True,
     )
+    assert not (out / "blank" / "blank.md").exists()
     doc_meta = json.loads((out / "blank" / "metadata.json").read_text())
     assert doc_meta["status"] == "failed"
+    assert doc_meta["output_path"] == ""
+    assert doc_meta["pages"] == 0
 
 
 def test_partial_pdf_conforms_with_partial_status(tmp_path):
-    """One page empty, one ok -> partial, recorded, nonzero exit."""
+    """One page empty, one ok -> partial, recorded, nonzero exit, no failure placeholder."""
     pdf = tmp_path / "mixed.pdf"
-    _make_pdf(pdf, pages=2)
+    _make_pdf(pdf, pages=3)
     out = tmp_path / "out"
 
     class Flaky(FakeBackend):
         def ocr_image(self, image_path, params):
             self.calls += 1
-            text = "good content" if self.calls == 1 else ""
+            text = "" if self.calls == 2 else f"good page {self.calls}"
             return fake_ocr_result(text, model=self._model)
 
     outcome = process(pdf, Flaky(), InferenceParams(), dpi=120, output_dir=out)
@@ -132,7 +135,12 @@ def test_partial_pdf_conforms_with_partial_status(tmp_path):
         [ExpectedDoc(rel_key="mixed.pdf", pages=2, status="partial")],
         require_failures_nonzero_exit=True,
     )
+    body = (out / "mixed" / "mixed.md").read_text()
+    assert "## Page 1" in body and "## Page 3" in body
+    assert "## Page 2" not in body
+    assert "OCR failed" not in body and "OCR Failed" not in body
     doc_meta = json.loads((out / "mixed" / "metadata.json").read_text())
+    assert doc_meta["pages"] == 2
     assert "error" in doc_meta
 
 
@@ -158,7 +166,7 @@ def test_nested_batch_conforms_no_basename_collision(tmp_path):
 
 
 def test_image_dir_document_conforms(tmp_path):
-    """A directory of page images is one conforming document keyed by folder name."""
+    """A directory of page images writes canonical <stem>_png/<stem>.md per page."""
     from PIL import Image
 
     src = tmp_path / "scan"
@@ -172,16 +180,48 @@ def test_image_dir_document_conforms(tmp_path):
 
     assert_conforms(
         out,
-        [ExpectedDoc(rel_key="scan", pages=2, status="completed")],
+        [
+            ExpectedDoc(rel_key="page_0001.png", pages=1, status="completed"),
+            ExpectedDoc(rel_key="page_0002.png", pages=1, status="completed"),
+        ],
+        require_failures_nonzero_exit=False,
     )
+    assert (out / "page_0002_png" / "page_0002.md").exists()
+
+
+def test_image_dir_partial_failure_preserves_good_page_and_exits_nonzero(tmp_path):
+    """When one PNG in an image dir fails, succeeded pages survive and exit is nonzero."""
+    from PIL import Image
+
+    src = tmp_path / "scan"
+    src.mkdir()
+    for n in (1, 2):
+        Image.new("RGB", (60, 60), "white").save(src / f"page_{n:04d}.png")
+    out = tmp_path / "out"
+
+    class FailPage2(FakeBackend):
+        def ocr_image(self, image_path, params):
+            if "page_0002" in image_path.name:
+                raise RuntimeError("HTTP 500: runner crashed")
+            return fake_ocr_result("page one ok", model=self._model)
+
+    outcome = process(src, FailPage2(), InferenceParams(), dpi=120, output_dir=out)
+    assert outcome.exit_code != 0
+
+    assert_conforms(
+        out,
+        [
+            ExpectedDoc(rel_key="page_0001.png", pages=1, status="completed"),
+            ExpectedDoc(rel_key="page_0002.png", status="failed"),
+        ],
+        require_failures_nonzero_exit=True,
+    )
+    assert (out / "page_0001_png" / "page_0001.md").exists()
+    assert not (out / "page_0002_png" / "page_0002.md").exists()
 
 
 def test_mixed_dir_pdf_conforms_pdf_not_dropped(tmp_path):
-    """A dir with a PDF + a stray image is a batch: the PDF is OCR'd and conforms.
-
-    Regression guard for the MEDIUM mixed-dir bug: the directory must NOT be
-    treated as one bogus image-dir document (which silently dropped the PDF).
-    """
+    """A dir with a PDF + an image processes both under canonical relative keys."""
     from PIL import Image
 
     src = tmp_path / "mixed"
@@ -193,8 +233,10 @@ def test_mixed_dir_pdf_conforms_pdf_not_dropped(tmp_path):
     outcome = process(src, FakeBackend(), InferenceParams(), dpi=120, output_dir=out)
     assert outcome.exit_code == 0
 
-    # The real PDF is a conforming document under its input-relative key.
     assert_conforms(
         out,
-        [ExpectedDoc(rel_key="real.pdf", pages=2, status="completed")],
+        [
+            ExpectedDoc(rel_key="real.pdf", pages=2, status="completed"),
+            ExpectedDoc(rel_key="cover.png", pages=1, status="completed"),
+        ],
     )

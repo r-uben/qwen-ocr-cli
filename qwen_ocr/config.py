@@ -12,12 +12,27 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+
+def _default_ollama_url() -> str:
+    if url := os.environ.get("QWEN_OCR_OLLAMA_URL"):
+        return url
+    if host := os.environ.get("OLLAMA_HOST"):
+        clean = host.strip().rstrip("/")
+        if clean:
+            if not clean.startswith(("http://", "https://")):
+                clean = f"http://{clean}"
+            return clean if clean.endswith("/v1") else f"{clean}/v1"
+    return "http://localhost:11434/v1"
+
+
 # --- Backend endpoints / models (env override → default) ---
-OLLAMA_URL = os.environ.get("QWEN_OCR_OLLAMA_URL", "http://localhost:11434/v1")
-OLLAMA_MODEL = os.environ.get("QWEN_OCR_OLLAMA_MODEL", "qwen3-vl")
+OLLAMA_URL = _default_ollama_url()
+# Non-thinking instruct MoE: qwen3-vl:30b (thinking) runs away on dense tables and
+# qwen3-vl:8b collapses dense tables. Never default to either.
+OLLAMA_MODEL = os.environ.get("QWEN_OCR_OLLAMA_MODEL", "qwen3-vl:30b-a3b-instruct")
 
 VLLM_URL = os.environ.get("VLLM_BASE_URL", "")  # empty ⇒ vllm backend unavailable
-VLLM_MODEL = os.environ.get("QWEN_OCR_VLLM_MODEL", "Qwen/Qwen3-VL-7B-Instruct")
+VLLM_MODEL = os.environ.get("QWEN_OCR_VLLM_MODEL", "Qwen/Qwen3-VL-30B-A3B-Instruct")
 
 # Cloud API: DashScope (OpenAI-compatible) or OpenRouter, whichever key is present.
 DASHSCOPE_URL = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
