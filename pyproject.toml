@@ -1,5 +1,5 @@
 [project]
-name = "qwen-ocr"
+name = "qwen-ocr-cli"
 version = "0.1.0"
 description = "OCR via Qwen-VL with smart local/self-hosted/cloud backend selection"
 readme = "README.md"
