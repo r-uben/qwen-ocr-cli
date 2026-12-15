@@ -39,8 +39,9 @@ qwen-ocr backends                                        # show which backends a
 qwen-ocr --version
 ```
 
-Input may be a **PDF**, a **directory of page images** (`socr` renders pages to PNGs and
-passes the directory, treated as one document), or a **tree of PDFs** (batch).
+Input may be a **PDF**, a **single image**, a **directory of page images** (`socr` renders
+pages to PNGs and passes the directory; each image emits `<stem>_png/<stem>.md`), or a
+**tree of PDFs/images** (batch).
 
 ## Output contract
 
@@ -55,7 +56,8 @@ layout, byte-structure-identical to its sibling engines:
   `metadata.json` keyed by input-relative path (so same-basename files in different subdirs
   never collide). Failures are recorded with `status="failed"`.
 - **Exit code** is nonzero if any document or page failed (uniform single-file and batch). An
-  empty/whitespace model response is a per-page *failure*, never a silent 0-byte success.
+  empty/whitespace model response is a per-page *failure*, never a silent 0-byte success, and no
+  failure placeholders (such as `*[OCR Failed]*`) are written as valid pages.
 - **Figures**: qwen extracts none (it is a text-OCR engine); it never fabricates a `figures/`
   dir rather than silently differing from engines that do.
 
@@ -63,8 +65,8 @@ layout, byte-structure-identical to its sibling engines:
 
 | `--backend` | Runs on | Cost | Model (default) | When `auto` picks it |
 |---|---|---|---|---|
-| `ollama` | your machine | free | `qwen3-vl` (pull first) | Ollama up + model pulled |
-| `vllm` | self-hosted GPU (HPC) | free | served `Qwen3-VL` | `VLLM_BASE_URL` reachable |
+| `ollama` | your machine | free | `qwen3-vl:30b-a3b-instruct` (pull first) | Ollama up + model pulled |
+| `vllm` | self-hosted GPU (HPC) | free | `Qwen/Qwen3-VL-30B-A3B-Instruct` | `VLLM_BASE_URL` reachable |
 | `api` | DashScope / OpenRouter | ~$0.40–0.60 / M tok | `qwen3.5-vl-plus` | API key set |
 
 `auto` with `--prefer cost` (default) tries `vllm → ollama → api`; `--prefer quality` tries

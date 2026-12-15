@@ -5,7 +5,7 @@
                      [--min-pixels N] [--max-pixels N] [--max-output-tokens N]
                      [--thinking/--no-thinking]
                      [--save-raw DIR] [--message-order text-first|image-first]
-                     [-w N] [-q] [--verbose] [--reprocess]
+                     [-w N] [-q] [-v|--verbose] [--reprocess]
     qwen-ocr backends
     qwen-ocr --version
 
@@ -23,6 +23,7 @@ from pathlib import Path
 import click
 
 from qwen_ocr import __version__, config
+from qwen_ocr.backends.base import known_env_secrets, redact_credentials
 from qwen_ocr.backends.select import make_backend, probe_all, resolve_backend
 from qwen_ocr.config import InferenceParams
 from qwen_ocr.processor import process
@@ -39,6 +40,7 @@ def main() -> None:
 @click.option(
     "-o",
     "--output",
+    "--output-dir",
     "output",
     type=click.Path(path_type=Path),
     default=None,
@@ -59,7 +61,9 @@ def main() -> None:
     help="Auto-select bias (backend=auto only).",
 )
 @click.option(
-    "--model", default=None, help="Override the backend model (e.g. qwen3.5:27b, qwen3.5:cloud)."
+    "--model",
+    default=None,
+    help="Override the backend model (default local: qwen3-vl:30b-a3b-instruct).",
 )
 @click.option(
     "--dpi",
@@ -107,7 +111,7 @@ def main() -> None:
 )
 @click.option("--reprocess", is_flag=True, help="Re-OCR documents already recorded completed.")
 @click.option("-q", "--quiet", is_flag=True, help="Suppress progress; emit output paths only.")
-@click.option("--verbose", is_flag=True, help="Verbose logging.")
+@click.option("-v", "--verbose", is_flag=True, help="Verbose logging.")
 @click.option(
     "--save-raw",
     "save_raw",
@@ -153,12 +157,13 @@ def process_cmd(
             else make_backend(backend, model=model)
         )
     except (RuntimeError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise click.ClickException(redact_credentials(str(exc), known_env_secrets())) from exc
 
     if backend != "auto":
         avail = engine.availability()
         if not avail.ok:
-            raise click.ClickException(f"backend '{backend}' unavailable: {avail.reason}")
+            reason = redact_credentials(avail.reason, known_env_secrets())
+            raise click.ClickException(f"backend '{backend}' unavailable: {reason}")
 
     if min_pixels > max_pixels:
         raise click.ClickException(
@@ -182,7 +187,7 @@ def process_cmd(
             reprocess=reprocess,
         )
     except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise click.ClickException(redact_credentials(str(exc), known_env_secrets())) from exc
 
     total = outcome.completed + outcome.failed + outcome.partial
     if quiet:
@@ -200,9 +205,9 @@ def process_cmd(
     # a nonzero exit, and a quiet scripting user still needs to know what failed.
     # stdout stays clean (paths only) under -q.
     if outcome.has_failures:
+        summary = redact_credentials("; ".join(outcome.failures), known_env_secrets())
         click.echo(
-            f"qwen-ocr: {outcome.failed} failed, {outcome.partial} partial: "
-            + ", ".join(outcome.failures),
+            f"qwen-ocr: {outcome.failed} failed, {outcome.partial} partial: {summary}",
             err=True,
         )
 
